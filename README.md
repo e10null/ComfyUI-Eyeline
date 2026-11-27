@@ -28,4 +28,6 @@ Get the trained projectors, comparison images, and benchmark details from the [E
 - **Turbo** can use the projected positive conditioning and a **ConditioningZeroOut** node for the negative input. Keep your Turbo sampler settings.
 - ComfyUI manages the encoder’s device and offloading. The projector runs once per encoded prompt on CPU and outputs standard `CONDITIONING` for the sampler.
 
-The loader accepts SafeTensors exports with `0.weight` and `1.weight`, and original Eyeline `.pt` checkpoints with a `projection` state dict. An optional `projectors/` directory in the custom node is also scanned.
+The loader supports the original 5k projectors and the 50k-caption Qwen3.5-9B linear and MLP1024 projectors. Pair either 50k projector with `qwen3.5_9b_int8_convrot.safetensors` and keep `match_stock_template` enabled.
+
+Both architectures accept Eyeline `.pt` checkpoints with a `projection` state dict or flat `.safetensors` exports. The linear export uses `0.weight` and `1.weight`. The residual MLP export uses `norm.weight`, `linear.weight`, `mlp_in.weight`, and `mlp_out.weight`. An optional `projectors/` directory in the custom node is also scanned.

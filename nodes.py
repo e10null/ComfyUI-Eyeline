@@ -24,7 +24,22 @@ folder_paths.add_model_folder_path(PROJECTOR_FOLDER, str(Path(folder_paths.model
 
 class EyelineEncoder(NamedTuple):
     clip: object
-    projection: nn.Sequential
+    projection: nn.Module
+
+
+class ResidualMLPProjection(nn.Module):
+    """The residual projector used by Eyeline's MLP alignment runs."""
+
+    def __init__(self, input_width, output_width, hidden_width):
+        super().__init__()
+        self.norm = nn.RMSNorm(input_width)
+        self.linear = nn.Linear(input_width, output_width, bias=False)
+        self.mlp_in = nn.Linear(input_width, hidden_width, bias=False)
+        self.mlp_out = nn.Linear(hidden_width, output_width, bias=False)
+
+    def forward(self, tokens):
+        hidden = self.norm(tokens)
+        return self.linear(hidden) + self.mlp_out(torch.nn.functional.silu(self.mlp_in(hidden)))
 
 
 def load_projection(path):
@@ -33,13 +48,20 @@ def load_projection(path):
     else:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         weights = checkpoint["projection"]
-    output_width, input_width = weights["1.weight"].shape
+    if weights.keys() == {"0.weight", "1.weight"}:
+        output_width, input_width = weights["1.weight"].shape
+        projection = nn.Sequential(
+            nn.RMSNorm(input_width),
+            nn.Linear(input_width, output_width, bias=False),
+        )
+    elif weights.keys() == {"norm.weight", "linear.weight", "mlp_in.weight", "mlp_out.weight"}:
+        output_width, input_width = weights["linear.weight"].shape
+        hidden_width = weights["mlp_in.weight"].shape[0]
+        projection = ResidualMLPProjection(input_width, output_width, hidden_width)
+    else:
+        raise ValueError(f"Unrecognized Eyeline projection weights in {Path(path).name}.")
     if output_width != CONDITIONING_WIDTH or input_width not in (2560, 4096):
         raise ValueError(f"Unexpected Eyeline projector shape: {output_width} × {input_width}")
-    projection = nn.Sequential(
-        nn.RMSNorm(input_width),
-        nn.Linear(input_width, output_width, bias=False),
-    )
     projection.load_state_dict(weights)
     return projection.requires_grad_(False).eval()
 
@@ -111,11 +133,12 @@ class EyelineTextEncode:
             tokens = tokens[:, mask[0].to(device="cpu", dtype=torch.bool)]
         if tokens.ndim != 3 or not tokens.shape[1]:
             raise ValueError("Eyeline received an empty or invalid token sequence.")
-        expected = projection[1].in_features
+        norm = projection.norm if isinstance(projection, ResidualMLPProjection) else projection[0]
+        expected = norm.normalized_shape[0]
         if tokens.shape[-1] != expected:
             raise ValueError(
                 f"Encoder returned {tokens.shape[-1]} features, but this projector expects {expected}. "
-                "Pair Qwen3.5-4B with projector-4b-5k.pt or Qwen3.5-9B with projector-9b-5k.pt."
+                "Select a projector trained for the selected Qwen3.5 encoder size."
             )
         conditioning = projection(tokens)
         if not torch.isfinite(conditioning).all():
